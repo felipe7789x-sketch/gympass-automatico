@@ -1,0 +1,53 @@
+const express = require('express');
+const axios = require('axios');
+const crypto = require('crypto');
+const http = require('http');
+const { Server } = require('socket.io');
+
+const app = express();
+const server = http.createServer(app);
+// Configuração do WebSocket para avisar o seu painel visual
+const io = new Server(server, { cors: { origin: "*" } }); 
+
+app.use(express.json());
+
+// Resgate das Chaves no Cofre da Nuvem
+const GYM_ID = process.env.WELLHUB_GYM_ID;
+const AUTH_TOKEN = process.env.WELLHUB_AUTH_TOKEN;
+const WEBHOOK_SECRET = process.env.WELLHUB_WEBHOOK_SECRET;
+
+app.post('/api/webhook', (req, res) => {
+    const signature = req.headers['x-gympass-signature'];
+    
+    // 1. Escrutínio Criptográfico Fático (HMAC-SHA1)
+    const payload = JSON.stringify(req.body);
+    const expectedSignature = crypto.createHmac('sha1', WEBHOOK_SECRET).update(payload).digest('hex');
+
+    if (signature !== expectedSignature) {
+        return res.status(401).send('Divergência Criptográfica. Acesso rechaçado.');
+    }
+
+    res.status(200).send('Recepcionado');
+
+    // 2. Orquestração da Aprovação
+    const { gympass_id, event_type, user_name } = req.body;
+    
+    if (event_type === 'ACCESS_PENDING' || event_type === 'CHECKIN_CREATED') {
+        // Dispara o evento visual para o seu painel (NOC)
+        io.emit('novo_acesso', { gympass_id, user_name, status: 'processando' });
+
+        // Consome a API do Wellhub para garantir o faturamento
+        axios.post('[https://api.partners.gympass.com/access/v1/validate](https://api.partners.gympass.com/access/v1/validate)', 
+            { gympass_id }, 
+            { headers: { 'Authorization': `Bearer ${AUTH_TOKEN}`, 'X-Gym-Id': GYM_ID } }
+        ).then(() => {
+            io.emit('acesso_aprovado', { gympass_id, user_name });
+        }).catch(() => {
+            io.emit('acesso_negado', { gympass_id, user_name });
+        });
+    }
+});
+
+server.listen(process.env.PORT || 3000, () => {
+    console.log('Motor Sentinel Operante.');
+});
